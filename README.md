@@ -15,7 +15,7 @@ On the **Realme C21Y** (`RMX3261` and `RMX3263`), the baseband modem and radio c
 3. **Carrier Rejection**: Cellular carriers (EIR) reject `000000000000000`, permanently locking the device into **Emergency Bearer Services Only** (`+CREG: 1,8`, `mIsEmergencyOnly=true`). Voice calling, USSD (`*804#`, `*123#`), and mobile data are completely blocked.
 4. **Manufacturer Advice**: Manufacturers and repair shops instruct users to buy expensive hardware flashing boxes (Pandora Box or Miracle Box). 
 
-**This utility solves the problem natively in software** by combining pristine stock RF calibrations, a patched baseband CP firmware, and a userspace RIL module.
+**This utility solves the problem natively in software** by combining pristine stock RF calibrations, a cleanly patched baseband CP firmware (with efuse/SIMLOCK bypasses only — preserving internal protocol tables), and an APatch/Magisk cellular network module.
 
 ---
 
@@ -25,18 +25,20 @@ This utility restores cellular service across all three architectural layers:
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
-│ 1. Userspace RIL (Android Framework / Settings Display)      │
-│    Patched libimpl-ril.so via APatch/Magisk module          │
+│ 1. Universal Cellular Network Module (APatch / KSU / Magisk)│
+│    - Worldwide Initial Attach (ia) APN overlay & DB patch   │
+│    - Fast dormancy disable & adaptive CSFB/VoLTE per SIM    │
+│    - Extensible per-carrier quirks (e.g. Ethio 63601 et.com)│
 ├─────────────────────────────────────────────────────────────┤
 │ 2. Baseband Modem CP RTOS (Over-The-Air Air Interface)       │
-│    Patched l_modem:                                         │
-│    - sp_a_imei_process (0x010a981a -> movs r0, #1; bx lr)  │
+│    Patched l_modem (3 verified Thumb-2 bypasses):           │
+│    - sp_a_imei_process (0x010a981a -> movs r0, #1; bx lr)   │
 │    - Efuse state check (0x10aa47c -> *r0 = 0; return 1)     │
-│    - SIMLOCK comparator bypass (0x723b66 -> b #0x723b7a)     │
-│    - Default ROM table fallback (0x1462dcc -> Authentic IMEIs)│
+│    - SIMLOCK comparator bypass (0x723b66 -> b #0x723b7a)    │
 ├─────────────────────────────────────────────────────────────┤
 │ 3. Calibrated NVRAM Partitions (Hardware RF Calibrations)    │
-│    Clean l_fixnv1 / l_fixnv2 with intact factory RF tables   │
+│    Clean l_fixnv1 / l_fixnv2 with intact factory RF tables, │
+│    authentic IMEIs (0x0005 / 0x0179 / 0x0186),              │
 │    and valid Unisoc 16-bit one's complement checksums       │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -70,7 +72,7 @@ The tool will:
 4. Automatically back up existing device partitions to `/sdcard/imei_backup_<timestamp>/`.
 5. Flash the partitions directly to both slot A and slot B (`l_fixnv1_a/b`, `l_fixnv2_a/b`, `l_modem_a/b`).
 6. Zero out runtime NVRAM (`l_runtimenv1`, `l_runtimenv2`) to force clean regeneration.
-7. Install the userspace RIL module into APatch/Magisk.
+7. Install the 4G IPv4 / Initial Attach / CSFB network-fix module into APatch/Magisk.
 8. Cleanly reboot your device.
 
 ---

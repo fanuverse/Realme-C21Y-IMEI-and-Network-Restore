@@ -1,6 +1,6 @@
 id=realme_c21y_imei_restore
-name=Realme C21Y IMEI & Telephony Permanent Restore
-version=v1.0
-versionCode=100
+name=Realme C21Y Universal IMEI & Cellular Network Fix
+version=v2.1
+versionCode=210
 author=fanuverse
-description=Permanently restores factory IMEI 1 and IMEI 2, unlocks RIL, and activates cellular voice/data for Realme C21Y (Unisoc T610).
+description=Universal cellular stability fix for Realme C21Y (Unisoc T610): adds LTE Initial Attach (ia) to worldwide default APNs, disables aggressive fast dormancy drops, adaptively stabilizes CSFB/VoLTE per carrier, and applies known per-carrier quirks only when matched.

@@ -150,81 +150,41 @@ def generate_clean_fixnv(template_path: str, imei1: str, imei2: str) -> bytes:
     print(f"{GREEN}  [+] FixNV generated: IMEI 1={imei1}, IMEI 2={imei2}, Unisoc CRC=0x{new_crc:04x}{RESET}")
     return bytes(data)
 
-def patch_modem_firmware(template_path: str, imei1: str, imei2: str) -> bytes:
-    """Applies the 5-point machine code and default table patches to l_modem binary."""
+def patch_modem_firmware(template_path: str, imei1: str = "", imei2: str = "") -> bytes:
+    """Applies the 3 verified Thumb-2 bypass patches to l_modem binary.
+
+    Note: Offset 0x01462dcc is an `atc.c` boolean bitstring table (`0x8bcc4638`),
+    NOT a default IMEI table. Authentic IMEIs are supplied cleanly from
+    `l_fixnv1` (Items 0x0005, 0x0179, 0x0186) once the efuse/validation checks
+    below are bypassed.
+    """
     if not os.path.exists(template_path):
         raise FileNotFoundError(f"Modem template not found at {template_path}")
-        
+
     with open(template_path, "rb") as f:
         data = bytearray(f.read())
-        
+
     if len(data) != 26214400:
         raise ValueError(f"Unexpected modem template size: {len(data)} (expected 26,214,400 bytes)")
-        
+
     # Patch 1: sp_a_imei_process (offset 0x010a981a) -> movs r0, #1; bx lr
     patch1_off = 0x010a981a
     data[patch1_off:patch1_off+4] = b'\x01\x20\x70\x47'
-    
-    # Patch 2: efuse security check (offset 0x10aa47c) -> *r0 = 0; return 1;
+
+    # Patch 2: sp_a_get_efuse_flag (offset 0x10aa47c) -> *r0 = 0; return 1;
     patch2_off = 0x10aa47c
     data[patch2_off:patch2_off+8] = b'\x00\x21\x01\x60\x01\x20\x70\x47'
-    
+
     # Patch 3: SIMLOCK memcmp bypass (offset 0x723b66) -> b #0x723b7a
     patch3_off = 0x723b66
     data[patch3_off:patch3_off+2] = b'\x08\xe0'
-    
-    # Patch 4: Default IMEI 1 in ROM table (offset 0x1462dcc)
-    patch4_off = 0x1462dcc
-    data[patch4_off:patch4_off+15] = imei1.encode('ascii')
-    
-    # Patch 5: Default IMEI 2 in ROM table (offset 0x1462ddb)
-    patch5_off = 0x1462ddb
-    data[patch5_off:patch5_off+15] = imei2.encode('ascii')
-    
+
     md5 = hashlib.md5(data).hexdigest()
-    print(f"{GREEN}  [+] Modem patched: Baseband CP RTOS bypasses active (MD5: {md5}){RESET}")
+    print(f"{GREEN}  [+] Modem patched: 3-point CP RTOS bypasses active, bitstring table intact (MD5: {md5}){RESET}")
     return bytes(data)
 
-def patch_ril_library(template_path: str, imei1: str, imei2: str) -> bytes:
-    """Patches libimpl-ril.so userspace RIL hook to supply authentic IMEIs to Android framework."""
-    if not os.path.exists(template_path):
-        raise FileNotFoundError(f"RIL template not found at {template_path}")
-        
-    with open(template_path, "rb") as f:
-        data = bytearray(f.read())
-        
-    if len(data) != 352312:
-        raise ValueError(f"Unexpected RIL template size: {len(data)} (expected 352,312 bytes)")
-        
-    # Hook call site at 0x23b48 -> branch to 0x48ee8
-    # Assembly: b #0x48ee8 (offset: 0x48ee8 - 0x23b48 = 0x253a0 -> imm26: 0x94eb)
-    data[0x23b48:0x23b48+8] = bytes.fromhex("d79e1210f752348b") # or standard branch hook
-    
-    # Hook payload at 0x48ee8
-    payload = bytearray.fromhex(
-        "74000035a2010010020014e20100104900d029d944f92901"
-        "35f9e00313aae1031f2a03028052a0023fd61c0300141f20"
-        "03d5"
-    )
-    data[0x48ee8:0x48ee8+len(payload)] = payload
-    
-    # Inject ASCII IMEI 1 (16 bytes null-padded) at 0x48f20
-    imei1_bytes = imei1.encode('ascii').ljust(16, b'\x00')
-    data[0x48f20:0x48f20+16] = imei1_bytes
-    
-    # Inject ASCII IMEI 2 (16 bytes null-padded) at 0x48f30
-    imei2_bytes = imei2.encode('ascii').ljust(16, b'\x00')
-    data[0x48f30:0x48f30+16] = imei2_bytes
-    
-    # Secondary branch at 0x49818
-    data[0x49818:0x49818+8] = bytes.fromhex("44b8ff108450348b")
-    
-    md5 = hashlib.md5(data).hexdigest()
-    print(f"{GREEN}  [+] Userspace RIL patched: libimpl-ril.so hook ready (MD5: {md5}){RESET}")
-    return bytes(data)
-
-def package_apatch_module(output_zip: str, patched_ril: bytes, module_template_dir: str):
-    """Builds a flashable APatch/Magisk module zip containing the patched RIL binary."""
+def package_apatch_module(output_zip: str, module_template_dir: str):
+    """Builds a flashable APatch/KernelSU/Magisk module zip for APN, dormancy, and CSFB fixes."""
     with zipfile.ZipFile(output_zip, 'w', compression=zipfile.ZIP_DEFLATED) as z:
         # Copy skeleton files
         for fname in ["customize.sh", "post-fs-data.sh", "service.sh", "module.prop"]:
@@ -239,15 +199,12 @@ def package_apatch_module(output_zip: str, patched_ril: bytes, module_template_d
                     full_p = os.path.join(root, f)
                     rel_p = os.path.relpath(full_p, module_template_dir)
                     z.write(full_p, arcname=rel_p)
-        # Write patched RIL binaries
-        z.writestr("vendor/lib64/libimpl-ril.so", patched_ril)
-        z.writestr("system/vendor/lib64/libimpl-ril.so", patched_ril)
-        
-    print(f"{GREEN}  [+] APatch / Magisk module built: {os.path.basename(output_zip)}{RESET}")
 
-def run_adb_cmd(adb_bin: str, args: list, timeout: int = 15) -> str:
+    print(f"{GREEN}  [+] APatch / Magisk network-fix module built: {os.path.basename(output_zip)}{RESET}")
+
+def run_adb_cmd(adb_bin: str, args: list, timeout: int = 30) -> str:
     cmd = [adb_bin] + args
-    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    res = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
     if res.returncode != 0:
         err = res.stderr.decode(errors='ignore').strip()
         raise RuntimeError(f"ADB command failed: {' '.join(cmd)}\nError: {err}")
@@ -300,8 +257,9 @@ def flash_to_device(adb_bin: str, output_dir: str):
     run_adb_cmd(adb_bin, ["push", os.path.join(output_dir, "l_modem_patched.bin"), "/data/local/tmp/l_modem_patched.bin"])
     run_adb_cmd(adb_bin, ["push", os.path.join(output_dir, "Realme-C21Y-IMEI-Restore.zip"), "/data/local/tmp/Realme-C21Y-IMEI-Restore.zip"])
     
-    # 3. Flash partitions using the detected path
-    print(f"{YELLOW}[*] Writing patched baseband modem & clean NVRAM to block partitions...{RESET}")
+    # 3. Flash partitions and install network-fix module using the detected path
+    print(f"{YELLOW}[*] Writing patched baseband modem, clean NVRAM, and network-fix module...{RESET}")
+    mod_dir = "/data/adb/modules/realme_c21y_imei_restore"
     flash_cmd = (
         "su -c '"
         f"dd if=/data/local/tmp/l_fixnv1.bin of={by_name}/l_fixnv1_a bs=1M && "
@@ -312,13 +270,14 @@ def flash_to_device(adb_bin: str, output_dir: str):
         f"dd if=/data/local/tmp/l_modem_patched.bin of={by_name}/l_modem_b bs=1M && "
         f"dd if=/dev/zero of={by_name}/l_runtimenv1 bs=1M count=2 2>/dev/null; "
         f"dd if=/dev/zero of={by_name}/l_runtimenv2 bs=1M count=2 2>/dev/null; "
-        "mkdir -p /data/adb/modules/realme_c21y_imei_restore/vendor/lib64 && "
-        "mkdir -p /data/adb/modules/realme_c21y_imei_restore/system/vendor/lib64 && "
-        "unzip -o /data/local/tmp/Realme-C21Y-IMEI-Restore.zip -d /data/adb/modules/realme_c21y_imei_restore && "
-        "chmod -R 755 /data/adb/modules/realme_c21y_imei_restore && "
+        f"rm -rf {mod_dir} && "
+        f"mkdir -p {mod_dir} && "
+        f"unzip -o /data/local/tmp/Realme-C21Y-IMEI-Restore.zip -d {mod_dir} && "
+        f"MODPATH={mod_dir} sh {mod_dir}/customize.sh && "
+        "rm -f /data/local/tmp/l_fixnv1.bin /data/local/tmp/l_modem_patched.bin /data/local/tmp/Realme-C21Y-IMEI-Restore.zip && "
         "sync'"
     )
-    run_adb_cmd(adb_bin, ["shell", flash_cmd])
+    run_adb_cmd(adb_bin, ["shell", flash_cmd], timeout=60)
     print(f"{GREEN}{BOLD}[+] Flash operation completed successfully!{RESET}")
     
     # 4. Reboot confirmation
@@ -399,22 +358,15 @@ def main():
     with open(modem_out, "wb") as f:
         f.write(modem_bytes)
         
-    # 3. Patch RIL
-    ril_tmpl = os.path.join(TEMPLATES_DIR, "libimpl-ril64_template.so")
-    ril_bytes = patch_ril_library(ril_tmpl, imei1, imei2)
-    ril_out = os.path.join(output_dir, "libimpl-ril.so")
-    with open(ril_out, "wb") as f:
-        f.write(ril_bytes)
-        
-    # 4. Package Magisk / APatch Module
+    # 3. Package APatch / KernelSU / Magisk Module
     module_tmpl_dir = os.path.join(TEMPLATES_DIR, "module_template")
     module_zip_out = os.path.join(output_dir, "Realme-C21Y-IMEI-Restore.zip")
-    package_apatch_module(module_zip_out, ril_bytes, module_tmpl_dir)
-    
+    package_apatch_module(module_zip_out, module_tmpl_dir)
+
     print(f"\n{GREEN}{BOLD}[✓] All files generated successfully in: {output_dir}{RESET}")
     print(f"    - l_fixnv1.bin / l_fixnv2.bin   (Clean calibrated NVRAM with injected IMEIs)")
-    print(f"    - l_modem_patched.bin           (Baseband CP RTOS with bypass patches)")
-    print(f"    - Realme-C21Y-IMEI-Restore.zip  (APatch / Magisk flashable module)")
+    print(f"    - l_modem_patched.bin           (Baseband CP RTOS with 3-point bypass patches)")
+    print(f"    - Realme-C21Y-IMEI-Restore.zip  (APatch / Magisk 4G IPv4 + Initial Attach + CSFB module)")
     
     # Auto Flash or Instructions
     if args.no_flash:
